@@ -1,8 +1,11 @@
 package main
 
 import (
-	"fmt" // format
+	"encoding/json"
+	"flag"
+	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 	// unused imports with leading underscore to allow them
 	"github.com/charmbracelet/bubbles/progress"
@@ -20,28 +23,64 @@ type model struct {
 	quitting bool
 }
 
-func initialModel(preset string) model {
-	// Basically says: create 'var' named 'duration' of type 'time-Duration' -> no value = zero value default
-	var duration time.Duration
+// looks for presets file and provides default presets
+func loadPresets() map[string]string {
+	// default loadPresets
+	presets := map[string]string{
+		"work":  "50m",
+		"break": "10m",
+	}
 
-	// preset times to be called via argument
-	switch preset {
-	case "work":
-		duration = 50 * time.Minute
-	case "break":
-		duration = 10 * time.Minute
-	case "test": // test time
-		duration = 20 * time.Second
-	default:
-		duration = 25 * time.Minute // standard pomodoro time
-		preset = "Standard (25m)"
+	configPath := filepath.Base("~/.config/yapt/presets.json")
+
+	// read json
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return presets // no file -> default presets
+	}
+
+	// override map with json content
+	err = json.Unmarshal(data, &presets)
+	if err != nil {
+		fmt.Println("WARNING: presets.json faulty; using default presets")
+	}
+
+	return presets
+}
+
+// initialModel with map
+func initialModel(input string, customName string, presets map[string]string) model {
+	var duration time.Duration
+	presetName := customName
+
+	// input correct time format?
+	parsedTime, err := time.ParseDuration(input)
+
+	if err == nil {
+		// yes
+		duration = parsedTime
+		if presetName == "" {
+			presetName = fmt.Sprintf("Custom (%s)", input)
+		}
+	} else {
+		// no -> input in presets json?
+		presetDurationStr, exists := presets[input]
+		if exists {
+			duration, _ = time.ParseDuration(presetDurationStr)
+		} else {
+			// fallback
+			duration = 25 * time.Minute
+			if presetName == "" {
+				presetName = "Standard (25m)"
+			}
+		}
 	}
 
 	return model{
 		timer:    timer.NewWithInterval(duration, time.Second),
 		progress: progress.New(progress.WithDefaultGradient()),
 		duration: duration,
-		preset:   preset,
+		preset:   presetName,
 	}
 }
 
@@ -53,25 +92,20 @@ func (m model) Init() tea.Cmd {
 // := only if new variables get declared! Auto selects type from right sidea plus creates var
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
-
-	// read user keyboard input > q or Ctrl+C to quit
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "ctrl+c", "q":
 			m.quitting = true
 			return m, tea.Quit
 		}
-
 	case timer.TickMsg:
 		var cmd tea.Cmd
 		m.timer, cmd = m.timer.Update(msg)
 		return m, cmd
-
 	case timer.TimeoutMsg:
 		m.quitting = true
 		return m, tea.Quit
 	}
-
 	return m, nil
 }
 
@@ -79,35 +113,38 @@ func (m model) View() string {
 	if m.quitting {
 		return lipgloss.NewStyle().Foreground(lipgloss.Color("212")).Render("\n  Timer finished! Good focus.\n\n")
 	}
-
 	// calc progress
 	percent := 1.0 - (m.timer.Timeout.Seconds() / m.duration.Seconds())
-
 	// lipgloss styleing
 	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("62"))
 
-	s := fmt.Sprintf("\n  %s\n\n  %s\n\n  %s\n\n  (q to quit)\n",
+	return fmt.Sprintf("\n  %s\n\n  %s\n\n  %s\n\n  (q to quit)\n",
 		titleStyle.Render("Pomodoro: "+m.preset),
 		m.timer.View(),
 		m.progress.ViewAs(percent),
 	)
-
-	return s
 }
 
 func main() {
-	// read arg (e.g. "work" or "break")
-	preset := "standard"
+	nameFlag := flag.String("n", "", "custom name for temp timer")
+	flag.Parse()
+	args := flag.Args()
+
+	input := "standard"
 	// os.Arg[0] is the name of the program, so second index is the first arg
-	if len(os.Args) > 1 {
-		preset = os.Args[1]
+	if len(args) > 0 {
+		input = args[0]
 	}
 
-	m := initialModel(preset)
+	// load json
+	presets := loadPresets()
+
+	// now takes map
+	m := initialModel(input, *nameFlag, presets)
 	p := tea.NewProgram(m)
 
 	if _, err := p.Run(); err != nil {
-		fmt.Println("Couldn't start timer because", err)
+		fmt.Println("Couldn't start timer: ", err)
 		os.Exit(1)
 	}
 }
